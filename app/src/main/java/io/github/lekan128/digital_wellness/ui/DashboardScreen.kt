@@ -32,6 +32,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -47,6 +48,19 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FabPosition
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.filter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,11 +72,33 @@ fun DashboardScreen(
     val isMonitoring by viewModel.isMonitoring.collectAsState()
     val selectedApps by viewModel.selectedApps.collectAsState()
     val missingPermissions by viewModel.missingPermissions.collectAsState()
+    
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val showScrollToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 2 }
+    }
+    
+    // Track if user has manually scrolled to avoid overriding their position
+    var hasScrolled by rememberSaveable { mutableStateOf(false) }
 
-    // Trigger auto-selection once apps are loaded
+    // Detect manual scroll
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .filter { it }
+            .collect { hasScrolled = true }
+    }
+
+    // Trigger auto-selection and handle initial scroll fix
     LaunchedEffect(apps) {
         if (apps.isNotEmpty()) {
             viewModel.performAutoSelection()
+            
+            // Fix "Scrolled Past" bug: Ensure we are at top on initial load/sort
+            // if the user hasn't manually scrolled yet.
+            if (!hasScrolled) {
+                listState.scrollToItem(0)
+            }
         }
     }
     
@@ -104,6 +140,26 @@ fun DashboardScreen(
                     )
                 )
             },
+            floatingActionButton = {
+                if (showScrollToTop) {
+                    FloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                listState.animateScrollToItem(0)
+                            }
+                        },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.alpha(0.7f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowUp,
+                            contentDescription = "Scroll to top"
+                        )
+                    }
+                }
+            },
+            floatingActionButtonPosition = FabPosition.Center,
             containerColor = MaterialTheme.colorScheme.background
         ) { innerPadding ->
             Column(
@@ -113,46 +169,50 @@ fun DashboardScreen(
                     .padding(16.dp)
             ) {
 
+                // Fixed Header Section
+                Column {
+                    Button(
+                        onClick = { viewModel.toggleService() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isMonitoring)
+                                Color(0xFFE57373) // Red/Pink
+                            else
+                                Color(0xFF80CBC4) // Teal (lighter)
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (isMonitoring) Icons.Default.Warning else Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.size(12.dp))
+                        Text(
+                            text = if (isMonitoring) "Stop Monitoring" else "Start Monitoring",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
 
-                Button(
-                    onClick = { viewModel.toggleService() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isMonitoring)
-                            Color(0xFFE57373) // Red/Pink
-                        else
-                            Color(0xFF80CBC4) // Teal (lighter)
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (isMonitoring) Icons.Default.Warning else Icons.Default.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.size(12.dp))
+                    Spacer(modifier = Modifier.height(24.dp))
+
                     Text(
-                        text = if (isMonitoring) "Stop Monitoring" else "Start Monitoring",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "Apps to Track",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
                         fontWeight = FontWeight.Bold
                     )
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
-
-                Text(
-                    text = "Apps to Track",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // App List
+                // Scrollable App List
                 @OptIn(ExperimentalFoundationApi::class)
                 LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(
@@ -162,7 +222,7 @@ fun DashboardScreen(
                         AppItem(
                             app = app,
                             isSelected = selectedApps.contains(app.packageName),
-                            modifier = Modifier.animateItemPlacement(),
+                            modifier = Modifier.animateItemPlacement(), // Keep animation
                             onMakeSelection = { isSelected ->
                                 viewModel.toggleAppSelection(app.packageName, isSelected)
                             }
